@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <style>
+        * { margin:0; padding:0; box-sizing:border-box; }
+        body { background:#1a1a2e; font-family:sans-serif; color:#fff; overflow:hidden; }
+        #round-info { font-size:1rem; text-align:center; padding:8px 12px 4px; background:#16213e; }
+        #remaining { font-size:0.85rem; color:#aaa; text-align:center; padding-bottom:8px; background:#16213e; }
+        #canvas-wrap { display:flex; justify-content:center; align-items:center; padding:8px; }
+        canvas { display:block; max-width:100vw; max-height:420px; cursor:pointer; border-radius:8px; }
+        #overlay { position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); display:none; justify-content:center; align-items:center; z-index:1000; }
+        #overlay-text { color:#fff; font:bold 22px sans-serif; text-align:center; padding:18px 28px; border-radius:16px; max-width:85%; white-space:pre-line; }
+        .success { background:rgba(76,175,80,0.95); }
+        .fail { background:rgba(244,67,54,0.95); }
+    </style>
+</head>
+<body>
+    <div id="round-info">第 1 / 1 张</div>
+    <div id="remaining">剩余机会：3 次</div>
+    <div id="canvas-wrap"><canvas id="gameCanvas"></canvas></div>
+    <div id="overlay"><div id="overlay-text"></div></div>
+
+<script>
+var Streamlit = {
+    API_VERSION: 1, events: new EventTarget(), _lastHeight: 0, _ready: false,
+    setComponentReady: function() {
+        if (this._ready) return; this._ready = true;
+        var self = this;
+        window.addEventListener("message", function(e) {
+            if (e.data && e.data.type === "streamlit:render") {
+                var d = { disabled: e.data.disabled||false, args: e.data.args||{}, theme: e.data.theme||{} };
+                if (e.data.dfs) e.data.dfs.forEach(function(df) { if (df.key && d.args[df.key]===undefined) d.args[df.key]=df; });
+                self.events.dispatchEvent(new CustomEvent("render", { detail: d }));
+            }
+        });
+        window.parent.postMessage({ isStreamlitMessage:true, type:"streamlit:componentReady", apiVersion:1 }, "*");
+    },
+    setFrameHeight: function(h) { if (h===undefined) h=document.body.scrollHeight; if (h===this._lastHeight) return; this._lastHeight=h; window.parent.postMessage({ isStreamlitMessage:true, type:"streamlit:setFrameHeight", height:h }, "*"); },
+    setComponentValue: function(v) { window.parent.postMessage({ isStreamlitMessage:true, type:"streamlit:setComponentValue", dataType:"json", value:v }, "*"); }
+};
+
+(function() {
+    var gameOver = false, errorCount = 0, MAX_ERRORS = 3, currentErrors = [];
+    var valueSent = false, lastClickTime = 0, touchStartX = 0, touchStartY = 0;
+    var currentConfigs = [], currentImageIdx = 0;
+
+    var canvas = document.getElementById('gameCanvas');
+    var ctx = canvas.getContext('2d');
+    var roundInfo = document.getElementById('round-info');
+    var remainingEl = document.getElementById('remaining');
+    var overlay = document.getElementById('overlay');
+    var overlayText = document.getElementById('overlay-text');
+
+    function showOverlay(text, cls, duration) { overlayText.textContent=text; overlayText.className=cls||''; overlay.style.display='flex'; if(duration) setTimeout(function(){ overlay.style.display='none'; }, duration); }
+    function hideOverlay() { overlay.style.display='none'; }
+    function updateRemaining() { var rem=Math.max(0,MAX_ERRORS-errorCount); remainingEl.textContent='剩余机会：'+rem+' 次'; remainingEl.style.color=rem<=1?'#F44336':'#aaa'; }
+    function drawCircle(x,y,color,text) { var r=28; ctx.beginPath(); ctx.arc(x,y,r,0,2*Math.PI); ctx.strokeStyle=color; ctx.lineWidth=4; ctx.stroke(); ctx.fillStyle=color+'33'; ctx.fill(); ctx.font='bold 22px sans-serif'; ctx.fillStyle=color; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(text,x,y); }
+    function draw(img) { ctx.clearRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0,canvas.width,canvas.height); currentErrors.forEach(function(p){ drawCircle(p.x/100*canvas.width,p.y/100*canvas.height,'#F44336','✕'); }); }
+    function getClickPos(e) { var rect=canvas.getBoundingClientRect(), sx=canvas.width/rect.width, sy=canvas.height/rect.height; var cx,cy; if(e.changedTouches&&e.changedTouches.length>0){ cx=e.changedTouches[0].clientX; cy=e.changedTouches[0].clientY; }else if(e.touches&&e.touches.length>0){ cx=e.touches[0].clientX; cy=e.touches[0].clientY; }else{ cx=e.clientX; cy=e.clientY; } return { x:(cx-rect.left)*sx/canvas.width*100, y:(cy-rect.top)*sy/canvas.height*100 }; }
+    function checkHit(pos,configs) { for(var i=0;i<configs.length;i++){ var c=configs[i]; if(c.type==='rect'){ if(pos.x>=c.x1&&pos.x<=c.x2&&pos.y>=c.y1&&pos.y<=c.y2) return {hit:true,name:c.name||''}; }else{ var dx=pos.x-c.x, dy=pos.y-c.y; if(Math.sqrt(dx*dx+dy*dy)<=(c.r||10)) return {hit:true,name:c.name||''}; } } return {hit:false}; }
+
+    function handleClick(e) {
+        if (gameOver || valueSent) return;
+        var now=Date.now(); if (now-lastClickTime<500) return; lastClickTime=now;
+        var pos=getClickPos(e), result=checkHit(pos,currentConfigs);
+        if (result.hit) {
+            gameOver=true; valueSent=true;
+            drawCircle(pos.x/100*canvas.width,pos.y/100*canvas.height,'#4CAF50','✓');
+            showOverlay('发现隐患：'+result.name,'success',1500);
+            setTimeout(function(){ Streamlit.setComponentValue({ action:"correct", name:result.name }); },1500);
+        } else {
+            errorCount++; currentErrors.push(pos);
+            if (canvas._currentImage) draw(canvas._currentImage);
+            updateRemaining();
+            if (errorCount>=MAX_ERRORS) {
+                gameOver=true; valueSent=true;
+                showOverlay('点错3次','fail',1500);
+                setTimeout(function(){ Streamlit.setComponentValue({ action:"wrong", name:"" }); },1500);
+            }
+        }
+    }
+
+    canvas.addEventListener('touchstart',function(e){ touchStartX=e.touches[0].clientX; touchStartY=e.touches[0].clientY; e.preventDefault(); },{passive:false});
+    canvas.addEventListener('touchmove',function(e){ e.preventDefault(); },{passive:false});
+    canvas.addEventListener('touchend',function(e){ e.preventDefault(); var dx=e.changedTouches[0].clientX-touchStartX, dy=e.changedTouches[0].clientY-touchStartY; if(Math.sqrt(dx*dx+dy*dy)<10) handleClick(e); },{passive:false});
+    canvas.addEventListener('click',function(e){ handleClick(e); });
+
+    Streamlit.events.addEventListener("render", function(event) {
+        var args=event.detail.args||{};
+        if (args.image_data) {
+            gameOver=false; errorCount=0; valueSent=false; currentErrors=[]; lastClickTime=0;
+            currentConfigs=args.image_data.configs; currentImageIdx=args.current_idx||0;
+            roundInfo.textContent='第 '+(currentImageIdx+1)+' / '+args.total_count+' 张';
+            var img=new Image();
+            img.src='data:image/png;base64,'+args.image_data.base64;
+            img.onload=function(){ canvas.width=img.naturalWidth; canvas.height=img.naturalHeight; canvas._currentImage=img; draw(img); updateRemaining(); Streamlit.setFrameHeight(document.body.scrollHeight); };
+            hideOverlay();
+        }
+    });
+
+    Streamlit.setComponentReady();
+    Streamlit.setFrameHeight(document.body.scrollHeight);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,215 @@
+import streamlit as st
+import random
+import csv
+import os
+import base64
+import json
+import datetime
+
+# ==================== 可自由编辑的隐患坐标配置 ====================
+# 格式说明：
+# 键为图片文件名，值是一个字典，包含：
+#   x, y  → 隐患圆心坐标，使用【图片宽度和高度的百分比】表示，取值范围 0 - 100
+#   r     → 隐患点击判定半径，也使用【图片宽度的百分比】，例如 r=5 表示半径为图片宽度的5%
+#   name  → 隐患名称，仅用于展示提示
+#
+# ★ 如何测量坐标 ★（用电脑操作）：
+# 1. 用“画图”或任意看图软件打开图片，把鼠标放在隐患圆心上，状态栏会显示像素坐标 (px, py)
+# 2. 查看图片的宽度 W 和 高度 H（画图底部状态栏或右键属性查看像素尺寸）
+# 3. 计算百分比：x = px / W * 100  ,  y = py / H * 100  （保留一位小数即可）
+# 4. 半径 r 也用像素换算：r = (隐患区域像素半径) / W * 100
+#    （如果不确定，可以先填 5 左右，运行游戏看圆的大小再调整）
+# 示例：图片宽度 1080，高度 1920，隐患像素坐标 (540, 960)，半径 50 像素
+#       则填写 "x": 50, "y": 50, "r": 4.6
+IMG_CONFIG = {
+    "1.png":  {"x": 50, "y": 50, "r": 5, "name": "暗埋管道"},
+    "2.png":  {"x": 30, "y": 20, "r": 5, "name": "软管老化"},
+    "3.png":  {"x": 70, "y": 80, "r": 5, "name": "阀门松动"},
+    "4.png":  {"x": 40, "y": 60, "r": 5, "name": "灶具无熄保"},
+    "5.png":  {"x": 60, "y": 30, "r": 5, "name": "管道腐蚀"},
+    "6.png":  {"x": 45, "y": 45, "r": 5, "name": "接头漏气"},
+    "7.png":  {"x": 55, "y": 55, "r": 5, "name": "通风不良"},
+    "8.png":  {"x": 35, "y": 75, "r": 5, "name": "胶管超长"},
+    "9.png":  {"x": 65, "y": 25, "r": 5, "name": "双气源混用"},
+    "10.png": {"x": 50, "y": 40, "r": 5, "name": "报警器失效"},
+    "11.png": {"x": 42, "y": 58, "r": 5, "name": "私接三通"},
+    "12.png": {"x": 58, "y": 42, "r": 5, "name": "灶台杂物"},
+    "13.png": {"x": 48, "y": 52, "r": 5, "name": "管道穿墙无套管"},
+    "14.png": {"x": 52, "y": 48, "r": 5, "name": "软管穿墙"},
+    "15.png": {"x": 38, "y": 62, "r": 5, "name": "热水器烟道问题"},
+    "16.png": {"x": 62, "y": 38, "r": 5, "name": "阀门未关"},
+    "17.png": {"x": 50, "y": 70, "r": 5, "name": "管道搭挂重物"},
+    "18.png": {"x": 50, "y": 30, "r": 5, "name": "燃气表遮挡"},
+    "19.png": {"x": 44, "y": 56, "r": 5, "name": "使用直排热水器"},
+    "20.png": {"x": 56, "y": 44, "r": 5, "name": "胶管无管卡"},
+    "21.png": {"x": 50, "y": 50, "r": 5, "name": "暗埋管道无套管"},
+    "22.png": {"x": 40, "y": 50, "r": 5, "name": "软管鼠咬"},
+    "23.png": {"x": 60, "y": 50, "r": 5, "name": "管道油污"},
+    "24.png": {"x": 50, "y": 60, "r": 5, "name": "阀门锈蚀"},
+    "25.png": {"x": 50, "y": 40, "r": 5, "name": "灶具超期"},
+    "26.png": {"x": 46, "y": 54, "r": 5, "name": "管线占压"},
+    "27.png": {"x": 54, "y": 46, "r": 5, "name": "用气房间住人"},
+    "28.png": {"x": 50, "y": 50, "r": 5, "name": "开放式厨房无隔断"},
+    "29.png": {"x": 42, "y": 58, "r": 5, "name": "二级减压阀问题"},
+    "30.png": {"x": 58, "y": 42, "r": 5, "name": "胶管过长"},
+}
+
+# ==================== 可自由编辑的奖品与概率 ====================
+# 奖品列表和对应概率，概率之和必须为 1
+PRIZES = ["一等奖：燃气灶", "二等奖：定制抱枕", "三等奖：洗碗布", "谢谢参与"]
+PROBABILITIES = [0.01, 0.10, 0.50, 0.39]  # 依次对应 PRIZES 的概率
+
+# 参与记录 CSV 文件路径
+CSV_FILE = "gas_activity_records.csv"
+
+# ==================== 页面基础配置（移动端适配） ====================
+st.set_page_config(
+    page_title="2026年全国安全生产月 - 燃气安全找茬",
+    page_icon="🔥",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+# 注入移动端视口和基本样式
+st.markdown(
+    """
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <style>
+        /* 全局移动端适配 */
+        .stApp {
+            padding: 0 8px;
+        }
+        .main-title {
+            font-size: 1.8rem;
+            font-weight: bold;
+            text-align: center;
+            color: #D32F2F;
+            margin-bottom: 0.2rem;
+        }
+        .sub-title {
+            font-size: 1.2rem;
+            text-align: center;
+            color: #FF5722;
+            margin-bottom: 1rem;
+        }
+        /* 手机号输入框适配 */
+        .stTextInput > div > div > input {
+            font-size: 1.2rem;
+            text-align: center;
+            padding: 10px;
+        }
+        /* 按钮加大 */
+        .stButton > button {
+            font-size: 1.2rem;
+            padding: 12px 24px;
+            width: 100%;
+            border-radius: 12px;
+        }
+        /* 隐藏Streamlit默认footers等 */
+        footer {visibility: hidden;}
+        .st-emotion-cache-1dp5vir {visibility: hidden;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ==================== CSV 工具函数 ====================
+def load_records():
+    """读取参与记录，返回列表，每项为字典"""
+    if not os.path.exists(CSV_FILE):
+        return []
+    with open(CSV_FILE, "r", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        return list(reader)
+
+def save_records(records):
+    """保存记录到 CSV"""
+    fieldnames = ["时间", "手机号", "成功关卡数", "中奖奖品"]
+    with open(CSV_FILE, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+
+def is_phone_used(phone):
+    """检查手机号是否已存在"""
+    records = load_records()
+    for r in records:
+        if r["手机号"] == phone:
+            return True
+    return False
+
+def add_initial_record(phone):
+    """新增一条初始记录（关卡数0，奖品标记为进行中）"""
+    records = load_records()
+    new_record = {
+        "时间": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "手机号": phone,
+        "成功关卡数": 0,
+        "中奖奖品": "进行中",
+    }
+    records.append(new_record)
+    save_records(records)
+
+def update_record(phone, success_count, prize):
+    """更新指定手机号的记录：成功关卡数和奖品"""
+    records = load_records()
+    for r in records:
+        if r["手机号"] == phone:
+            r["成功关卡数"] = success_count
+            r["中奖奖品"] = prize
+            break
+    else:
+        # 如果意外未找到，追加一条
+        records.append({
+            "时间": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "手机号": phone,
+            "成功关卡数": success_count,
+            "中奖奖品": prize,
+        })
+    save_records(records)
+
+# ==================== 初始化 session_state ====================
+def init_session():
+    defaults = {
+        "game_state": "input_phone",  # input_phone | playing | result | lottery_done
+        "phone": "",
+        "images": [],          # 抽中的5张图文件名
+        "current_idx": 0,
+        "rounds_data": [],     # 每轮数据 [{correct: bool, error_clicks: [{x, y}]}]
+        "lottery_prize": None,
+        "last_click": None,    # 用于防重复处理组件返回值
+    }
+    for key, val in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = val
+
+init_session()
+
+# ==================== 游戏画面 HTML 生成 ====================
+def img_to_base64(img_path):
+    """将本地图片转成 base64 字符串"""
+    with open(img_path, "rb") as f:
+        return base64.b64encode(f.read()).decode("utf-8")
+
+def build_game_html(image_file, config, error_clicks, correct_found):
+    """
+    构建单张图的交互式 HTML
+    image_file: 图片文件名 (如 "1.png")
+    config: 隐患配置字典
+    error_clicks: 已经点击过的错误坐标列表 [{"x": percent, "y": percent}, ...]
+    correct_found: 是否已正确找到隐患 (bool)
+    """
+    # 图片 base64
+    b64 = img_to_base64(image_file)
+    # 将 Python 数据转为 JSON，注入到 JS 中
+    config_json = json.dumps(config)
+    error_json = json.dumps(error_clicks)
+    # 正确点击的坐标（如果有）
+    correct_coord = json.dumps(None)  # 前端自己知道正确坐标就是 config 坐标，因为画绿圈在点击位置，但如果已正确，我们传 config 坐标作为绿圈位置？需求说在点击处画绿圈，但为了持久化，这里简化：如果 correct_found，前端直接画一个绿圈在正确区域（config圆心），且禁用点击。真实场景可改进。
+    # 根据需求，正确时在点击处画绿圈。因为正确信息来自前端点击，前端可以记住正确点击的坐标。但组件重绘时，需要传入该坐标。我们在 session_state 的 rounds_data 中增加 correct_click 字段。
+    # 为简单，假设 rounds_data 中有 'correct_click' 字段。这里修改：在 Python 端处理完正确点击后，记录坐标。但一开始设计 rounds_data 只有 error_clicks 和 correct。我们补充一下。
+    # 如果 correct_found 为 True，则传一个 {x, y} 坐标过去，否则传 None。
+    # 在正确判定时，前端会发送 correct 坐标回来，Python 端记录。这里先处理传入。
+    # 但是由于现在代码还未写，我们先设计传入 correct_click 字典或 None。
+    # 后面在 playing 环节会补充 correct_click 字段。
+    pass
